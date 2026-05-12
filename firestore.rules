@@ -1,0 +1,67 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // --- Users ---
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow create, update: if isOwner(userId) 
+        && request.resource.data.keys().hasAll(['email'])
+        && request.resource.data.email is string
+        && request.resource.data.email.size() <= 256;
+    }
+
+    // --- Chats ---
+    match /chats/{chatId} {
+      function isValidChat(data) {
+        return data.userId == request.auth.uid
+          && data.title is string && data.title.size() <= 500
+          && data.createdAt == request.time
+          && data.updatedAt == request.time;
+      }
+
+      allow get: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidChat(request.resource.data);
+      allow update: if isSignedIn() 
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      // --- Messages ---
+      match /messages/{messageId} {
+        function getChat() {
+          return get(/databases/$(database)/documents/chats/$(chatId)).data;
+        }
+
+        function isValidMessage(data) {
+          return data.role in ['user', 'model']
+            && data.text is string && data.text.size() <= 10000
+            && data.timestamp == request.time;
+        }
+
+        allow list: if isSignedIn() && getChat().userId == request.auth.uid;
+        allow create: if isSignedIn() && getChat().userId == request.auth.uid && isValidMessage(request.resource.data);
+      }
+    }
+  }
+}
